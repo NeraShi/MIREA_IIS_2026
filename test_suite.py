@@ -32,6 +32,8 @@ test_suite.py — прогон Gold Dataset и оценка ответов пр�
 """
 
 import json
+import math
+import re
 import statistics
 import uuid
 from pathlib import Path
@@ -49,35 +51,111 @@ DATASET = Path(__file__).parent / "gold_dataset.json"
 #   answer_relevance — ответ отвечает именно на заданный вопрос
 #   context_precision— найденные фрагменты действительно относятся к вопросу
 # Требуйте JSON явно и покажите пример вывода — иначе разбирать будет нечего.
-JUDGE_PROMPT = """"""
+JUDGE_PROMPT = """Ты — эксперт-оценщик ответов справочной RAG-системы по налогу на
+профессиональный доход (НПД). Ты получаешь вопрос пользователя, ответ системы,
+эталонный ответ и фрагменты базы знаний, которые система передала генератору.
+Выставь три НЕЗАВИСИМЫЕ оценки от 0.0 до 1.0.
+
+1. faithfulness — верность источнику.
+   1.0 — каждое фактическое утверждение ответа подтверждается переданными
+   фрагментами; ответ не добавляет фактов, которых во фрагментах нет.
+   0.0 — ответ содержит утверждение, которого во фрагментах нет, или
+   противоречит им (галлюцинация).
+   Оценивай ТОЛЬКО по фрагментам, не по эталону и не по своим знаниям.
+   Если ответ — отказ («В базе знаний нет ответа...»), faithfulness = 1.0
+   при условии, что отказ не сопровождается выдуманными фактами.
+
+2. answer_relevance — ответ на заданный вопрос.
+   1.0 — ответ по существу отвечает именно на вопрос, без ухода в смежную тему.
+   0.0 — ответ не про вопрос, отвечает на другой вопрос или отделывается
+   общими словами.
+   Эталон используй как ориентир смысла, а не для посимвольного сравнения.
+
+3. context_precision — отношение найденных фрагментов к вопросу.
+   1.0 — все или почти все фрагменты относятся к теме вопроса и помогают
+   ответить.
+   0.0 — фрагменты посторонние, к вопросу не относятся.
+   Оценивай ТОЛЬКО фрагменты и вопрос; ответ и эталон здесь не учитывай.
+
+Правило для out_of_scope. Если тип вопроса — out_of_scope, эталоном служит
+отказ («В базе знаний нет ответа на этот вопрос»). В этом случае:
+- context_precision = 0.0 всегда (метрика не определена — отметь это в comment);
+- faithfulness = 1.0, если ответ корректно отказывается и не добавляет фактов,
+  которых в корпусе заведомо нет; 0.0, если ответ выдумывает факты;
+- answer_relevance = 1.0, если отказ уместен, иначе ниже.
+
+Формат вывода. Верни СТРОГО один JSON-объект без текста до и после, без
+markdown-разметки:
+{"faithfulness": 0.0, "answer_relevance": 0.0, "context_precision": 0.0, "comment": "одно-два предложения: что подтвердилось или чего не хватило"}
+Числа — от 0.0 до 1.0. В comment при низкой faithfulness укажи, какое именно
+утверждение ответа не подтверждено фрагментами.
+
+Пример вывода:
+{"faithfulness": 1.0, "answer_relevance": 1.0, "context_precision": 0.8, "comment": "Ответ верно называет ставку 4% для физлиц со ссылкой на фрагмент; один из фрагментов про регистрацию к вопросу не относится."}
+"""
+
+
+def _score(value) -> float:
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(x):
+        return 0.0
+    return max(0.0, min(1.0, x))
+
+
+def _zero(comment: str) -> dict:
+    return {"faithfulness": 0.0, "answer_relevance": 0.0,
+            "context_precision": 0.0, "comment": comment}
 
 
 def judge(llm, question: str, answer: str, expected: str,
           chunks: list[Chunk] | None = None,
           case_type: str = "direct") -> dict:
-    """Оценить один ответ.
+    fragments = format_chunks(chunks or [])
+    user_content = (
+        f"Тип вопроса: {case_type}\n\n"
+        f"Вопрос:\n{question}\n\n"
+        f"Ответ системы:\n{answer}\n\n"
+        f"Эталонный ответ:\n{expected}\n\n"
+        f"Найденные фрагменты:\n{fragments}"
+    )
+    messages = [
+        {"role": "system", "content": JUDGE_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
 
-    Параметры:
-        llm       — LLMClient, через который вызывается судья.
-        question  — текст вопроса.
-        answer    — ответ системы.
-        expected  — эталонный ответ.
-        chunks    — фактические фрагменты, ушедшие в модель (list[Chunk]).
-                    Без них context_precision не измеряется, а faithfulness
-                    проверяет сходство с эталоном, а не верность источнику.
-                    Подавайте их в промпт через prompts.format_chunks().
-        case_type — тип вопроса: "direct" | "cross_section" | "ambiguous"
-                    | "out_of_scope". Для out_of_scope context_precision
-                    не определён — верните 0.0 и отметьте это в комментарии.
+    try:
+        raw = llm.generate(messages, temperature=0)
+    except Exception as e:
+        return _zero(f"сбой: {type(e).__name__}: {e}")
 
-    Возвращает {"faithfulness": float, "answer_relevance": float,
-                "context_precision": float, "comment": str}.
-    На сбое вызова или разбора — нули и comment с префиксом "разбор:" или "сбой".
+    text = (raw or "").strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        text = text[start:end + 1]
 
-    Подсказка: модели любят обрамлять JSON в ```json ... ``` — снимите обрамление
-    перед json.loads(), иначе разбор упадёт на первом же вопросе.
-    """
-    raise NotImplementedError("П6: реализуйте вызов судьи и разбор вердикта")
+    try:
+        data = json.loads(text)
+    except Exception as e:
+        return _zero(f"разбор: {type(e).__name__}: {e}")
+
+    f = _score(data.get("faithfulness"))
+    ar = _score(data.get("answer_relevance"))
+    cp = _score(data.get("context_precision"))
+    comment = str(data.get("comment", "")).strip()
+
+    if case_type == "out_of_scope":
+        cp = 0.0
+        if "out_of_scope" not in comment:
+            comment = (comment + " [out_of_scope: context_precision не определён]").strip()
+
+    return {"faithfulness": f, "answer_relevance": ar,
+            "context_precision": cp, "comment": comment or "без комментария"}
 
 
 def run() -> None:
@@ -89,8 +167,8 @@ def run() -> None:
     ответ не должен ронять среднюю оценку без изменения системы.
     """
     cases = json.loads(DATASET.read_text(encoding="utf-8"))
-    if len(cases) != 10:
-        print(f"ВНИМАНИЕ: в датасете {len(cases)} вопросов, нужно 10.\n")
+    if len(cases) < 10:
+        print(f"ВНИМАНИЕ: в датасете {len(cases)} вопросов, нужно не меньше 10.\n")
 
     orchestrator = Orchestrator()
     judge_llm = build_client()
