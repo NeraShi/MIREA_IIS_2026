@@ -83,7 +83,7 @@ class OllamaClient:
             data = response.json()
             content = (data.get("message", {}).get("content") or "").strip()
 
-            # llama3.2:3b - reasoning-модель: рассуждения приходят либо в поле
+            # llama3.2:3b / qwen3:8b - reasoning-модель: рассуждения приходят либо в поле
             # message.thinking, либо внутри текста в тегах <think>...</think>.
             # Для ответа пользователю их убираем - они служебные и мешают
             # читать ответ со ссылками на источники
