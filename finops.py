@@ -126,7 +126,7 @@ def estimate_tco(measurement: Measurement, dialogs_per_day: int,
 
     Тарифы на токены нулевые (Ollama), поэтому считаем через электроэнергию.
     Допущения:
-      - потребление ноутбука под нагрузкой: ~0.05 кВт (100 Вт): [замеры через HWiNFO 64 v8.60-6120]
+      - потребление ноутбука под нагрузкой: ~0.05 кВт (50 Вт): [замеры через HWiNFO 64 v8.60-6120]
         16.7Вт GPU (45% нагрузка 3D и 4ГБ VRAM), 17.8Вт CPU (65% нагрузка) + примерно остальное на охлаждение, мат.плату и т.п.
         амортизация оборудования в стоимость не включена
       - тариф на электроэнергию: 8.90 руб/кВт·ч https://www.mos.ru/authority/documents/doc/57374220/
@@ -137,33 +137,32 @@ def estimate_tco(measurement: Measurement, dialogs_per_day: int,
     ELECTRICITY_PRICE = 8.90      # руб/кВт·ч 
     TOKENS_PER_SECOND = 10.34     # токенов/сек
 
-    # 1. Средние токены на одну реплику (вход + выход)
     if measurement.turns == 0:
-        return {"per_dialog": 0.0, "per_day": 0.0, "per_month": 0.0, "per_year": 0.0}
-    avg_tokens_per_turn = measurement.total_tokens / measurement.turns
+        return {
+            "per_dialog": 0.0,
+            "per_day": 0.0,
+            "per_month": 0.0,
+            "per_year": 0.0,
+        }
+    
+    # Время генерируется только выход. Вход обрабатывается почти мгновенно (prefill).
+    # Берем 2 сек на обработку входа + время на генерацию выхода.
+    avg_completion_per_turn = measurement.completion_tokens / measurement.turns
+    avg_generation_time_sec = (avg_completion_per_turn / TOKENS_PER_SECOND) + 2.0
 
-    # 2. Токены на один диалог заданной длины
-    tokens_per_dialog = avg_tokens_per_turn * turns_per_dialog
+    # Общее время на 1 диалог
+    seconds_per_dialog = avg_generation_time_sec * turns_per_dialog
 
-    # 3. Время генерации на диалог (сек)
-    seconds_per_dialog = tokens_per_dialog / TOKENS_PER_SECOND
-
-    # 4. Энергия на диалог (кВт·ч)
+    # Энергия и стоимость
     energy_per_dialog_kwh = (seconds_per_dialog / 3600) * POWER_KW
-
-    # 5. Стоимость одного диалога (руб)
     cost_per_dialog = energy_per_dialog_kwh * ELECTRICITY_PRICE
 
-    # 6. Масштабирование на сценарий
     per_day = cost_per_dialog * dialogs_per_day
-    per_month = per_day * 30
-    per_year = per_day * 365
-
     return {
         "per_dialog": cost_per_dialog,
         "per_day": per_day,
-        "per_month": per_month,
-        "per_year": per_year,
+        "per_month": per_day * 30,
+        "per_year": per_day * 365,
     }
 
 
