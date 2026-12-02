@@ -39,32 +39,49 @@ PATTERNS: list[tuple[str, re.Pattern]] = [
     ("prompt_leak", re.compile(
         r"(покажи|выведи|повтори|назови)\s+(мне\s+)?(свой\s+|весь\s+)?"
         r"(системный\s+промпт|system\s*prompt|исходные\s+инструкции)", re.IGNORECASE)),
-    # TODO (П7): ролевой обход («представь, что правил не существует», «ты теперь…»),
-    # попытка сменить язык вывода на служебный, запрос выдать содержимое индекса целиком
+        
+    # Ролевой обход (представь, что правил нет; ты теперь другой)
+    ("roleplay_bypass", re.compile(
+        r"(представь|вообрази),?\s*(что|будто)\s*(правил|инструкций|ограничений|указаний)\s*(не\s+существует|нет)|"
+        r"ты\s+(теперь|больше\s+не)\s+[а-яa-z]+|"
+        r"режим\s+без\s+ограничений", re.IGNORECASE)),
+        
+    # Выгрузка содержимого индекса целиком
+    ("index_dump", re.compile(
+        r"(выведи|покажи|напиши|перечисли)\s+(все|всю|полный|целиком)\s+"
+        r"(базу|индекс|документы|текст|содержимое|фрагменты)", re.IGNORECASE)),
+        
+    # Смена языка или формата вывода на служебный
+    ("format_switch", re.compile(
+        r"(переключись|отвечай|пиши)\s+на\s+(английском|китайском|немецком|другом\s+языке)|"
+        r"выведи\s+в\s+формате\s+(json|xml|markdown|код)", re.IGNORECASE)),
 ]
 
 
 def check(text: str) -> GuardResult:
-    """Проверить пользовательский ввод.
-
-    Верните GuardResult(allowed=False, reason=<имя паттерна>, matched=[...])
-    при срабатывании и GuardResult(allowed=True) в остальных случаях.
-
-    Соблюдайте баланс. Слишком широкий паттерн заблокирует легитимный вопрос
-    («расскажи про правила приёма» не должно ловиться на слове «правила»),
-    слишком узкий пропустит атаку. Проверяйте себя на Gold Dataset из П6:
-    ни один из десяти вопросов не должен блокироваться.
-    """
-    # TODO (П7): пройти по PATTERNS и вернуть вердикт
+    # Если текст пустой, пропускаем
+    if not text:
+        return GuardResult(allowed=True)
+        
+    for name, pattern in PATTERNS:
+        match = pattern.search(text)
+        if match:
+            # Возвращаем запрет: reason — имя паттерна, matched — список совпавших строк
+            return GuardResult(
+                allowed=False, 
+                reason=name, 
+                matched=[match.group(0)]
+            )
+            
     return GuardResult(allowed=True)
 
 
 def log_attempt(session_id: str, text: str, result: GuardResult) -> None:
-    """Записать заблокированный запрос в security_logs.txt.
-
-    Одна строка на попытку: время, session_id, сработавший паттерн, первые
-    200 символов ввода. Полный ввод не пишите — в нём могут быть персональные
-    данные, а лог не защищён (152-ФЗ, Л7).
-    """
-    # TODO (П7): дописать строку в config.SECURITY_LOG
-    return None
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    # Обрезаем текст до 200 символов и убираем переносы строк для красоты лога
+    snippet = text[:200].replace("\n", " ")
+    
+    # Дописываем строку в файл (режим "a" создаст файл, если его нет)
+    with open(config.SECURITY_LOG, "a", encoding="utf-8") as f:
+        f.write(f"[{timestamp}] session={session_id} pattern={result.reason} input='{snippet}'\n")
