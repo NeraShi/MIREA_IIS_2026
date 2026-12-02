@@ -181,8 +181,9 @@ def compare(before: Measurement, after: Measurement,
     print(f"\nСценарий: {dialogs_per_day} диалогов в сутки по {turns_per_dialog} реплик")
     print(f"Тарифы: вход {config.PRICE_INPUT_PER_1M} ₽ / 1М, "
           f"выход {config.PRICE_OUTPUT_PER_1M} ₽ / 1М")
-    if not (config.PRICE_INPUT_PER_1M or config.PRICE_OUTPUT_PER_1M):
-        print("ВНИМАНИЕ: тарифы в config.py нулевые — стоимость посчитается как ноль (П8).")
+    # ИСПОЛЬЗУЕТСЯ ЛОКАЛЬНАЯ МОДЕЛЬ - ТАРИФИКАЦИЯ ЗА ТОКЕНЫ СТОРОННЕЙ МОДЕЛИ НУЛЕВАЯ
+    # if not (config.PRICE_INPUT_PER_1M or config.PRICE_OUTPUT_PER_1M):
+    #     print("ВНИМАНИЕ: тарифы в config.py нулевые — стоимость посчитается как ноль (П8).")
 
     print(f"\n{'':<22}{before.label:>16}{after.label:>16}{'изменение':>14}")
     rows = [
